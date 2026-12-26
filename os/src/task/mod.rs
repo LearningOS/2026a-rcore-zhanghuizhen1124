@@ -210,11 +210,13 @@ pub fn with_current_memory<R>(f: impl FnOnce(&mut crate::mm::MemorySet) -> R) ->
     f(&mut inner.tasks[current].memory_set)
 }
 
+/// Record a syscall for the running task.
 pub fn record_syscall(id: usize) {
     let mut inner = TASK_MANAGER.inner.exclusive_access();
     let current = inner.current_task;
     if let Some(n) = inner.tasks[current].syscall_times.get_mut(id) { *n += 1; }
 }
+/// Return a syscall count for the running task.
 pub fn syscall_count(id: usize) -> isize {
     let inner = TASK_MANAGER.inner.exclusive_access();
     inner.tasks[inner.current_task].syscall_times.get(id).map_or(-1, |n| *n as isize)

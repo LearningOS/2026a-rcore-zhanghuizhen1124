@@ -10,6 +10,7 @@ use crate::trap::{trap_handler, TrapContext};
 pub struct TaskControlBlock {
     /// Save task context
     pub task_cx: TaskContext,
+    /// Number of calls made by this task, indexed by syscall number.
     pub syscall_times: [usize; 512],
 
     /// Maintain the execution status of the current process
