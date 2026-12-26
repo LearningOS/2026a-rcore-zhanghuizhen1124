@@ -1,10 +1,9 @@
-//! Address Space [`MemorySet`] management of Process
-
+//! Implementation of [`MapArea`] and [`MemorySet`].
 use super::{frame_alloc, FrameTracker};
 use super::{PTEFlags, PageTable, PageTableEntry};
 use super::{PhysAddr, PhysPageNum, VirtAddr, VirtPageNum};
 use super::{StepByOne, VPNRange};
-use crate::config::{MEMORY_END, MMIO, PAGE_SIZE, TRAMPOLINE};
+use crate::config::{MEMORY_END, MMIO, PAGE_SIZE, TRAMPOLINE, TRAP_CONTEXT_BASE, USER_STACK_SIZE};
 use crate::sync::UPSafeCell;
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
@@ -39,10 +38,8 @@ pub fn kernel_token() -> usize {
 
 /// address space
 pub struct MemorySet {
-    /// page table
-    pub page_table: PageTable,
-    /// areas
-    pub areas: Vec<MapArea>,
+    page_table: PageTable,
+    areas: Vec<MapArea>,
 }
 
 impl MemorySet {
@@ -53,7 +50,7 @@ impl MemorySet {
             areas: Vec::new(),
         }
     }
-    /// Get he page table token
+    /// Get the page table token
     pub fn token(&self) -> usize {
         self.page_table.token()
     }
@@ -79,9 +76,6 @@ impl MemorySet {
         {
             area.unmap(&mut self.page_table);
             self.areas.remove(idx);
-            unsafe {
-                asm!("sfence.vma");
-            }
         }
     }
     /// Add a new MapArea into this MemorySet.
@@ -218,11 +212,42 @@ impl MemorySet {
         }
         // map user stack with U flags
         let max_end_va: VirtAddr = max_end_vpn.into();
-        let mut user_stack_base: usize = max_end_va.into();
-        user_stack_base += PAGE_SIZE;
+        let mut user_stack_bottom: usize = max_end_va.into();
+        // guard page
+        user_stack_bottom += PAGE_SIZE;
+        let user_stack_top = user_stack_bottom + USER_STACK_SIZE;
+        memory_set.push(
+            MapArea::new(
+                user_stack_bottom.into(),
+                user_stack_top.into(),
+                MapType::Framed,
+                MapPermission::R | MapPermission::W | MapPermission::U,
+            ),
+            None,
+        );
+        // used in sbrk
+        memory_set.push(
+            MapArea::new(
+                user_stack_top.into(),
+                user_stack_top.into(),
+                MapType::Framed,
+                MapPermission::R | MapPermission::W | MapPermission::U,
+            ),
+            None,
+        );
+        // map TrapContext
+        memory_set.push(
+            MapArea::new(
+                TRAP_CONTEXT_BASE.into(),
+                TRAMPOLINE.into(),
+                MapType::Framed,
+                MapPermission::R | MapPermission::W,
+            ),
+            None,
+        );
         (
             memory_set,
-            user_stack_base,
+            user_stack_top,
             elf.header.pt2.entry_point() as usize,
         )
     }
@@ -294,12 +319,13 @@ impl MemorySet {
         }
     }
 }
-
+/// map area structure, controls a contiguous piece of virtual memory
 pub struct MapArea {
-    pub vpn_range: VPNRange,
-    pub data_frames: BTreeMap<VirtPageNum, FrameTracker>,
-    pub map_type: MapType,
-    pub map_perm: MapPermission,
+    vpn_range: VPNRange,
+    data_frames: BTreeMap<VirtPageNum, FrameTracker>,
+    map_type: MapType,
+    map_perm: MapPermission,
+    is_mmap: bool,
 }
 
 impl MapArea {
@@ -316,6 +342,7 @@ impl MapArea {
             data_frames: BTreeMap::new(),
             map_type,
             map_perm,
+            is_mmap: false,
         }
     }
     pub fn from_another(another: &Self) -> Self {
@@ -324,6 +351,7 @@ impl MapArea {
             data_frames: BTreeMap::new(),
             map_type: another.map_type,
             map_perm: another.map_perm,
+            is_mmap: another.is_mmap,
         }
     }
     pub fn map_one(&mut self, page_table: &mut PageTable, vpn: VirtPageNum) {
@@ -396,6 +424,7 @@ impl MapArea {
 }
 
 #[derive(Copy, Clone, PartialEq, Debug)]
+/// map type for memory set: identical or framed
 pub enum MapType {
     Identical,
     Framed,
@@ -415,7 +444,7 @@ bitflags! {
     }
 }
 
-/// test map function in page table
+/// remap test in kernel space
 #[allow(unused)]
 pub fn remap_test() {
     let mut kernel_space = KERNEL_SPACE.exclusive_access();
@@ -438,4 +467,54 @@ pub fn remap_test() {
         .unwrap()
         .executable(),);
     println!("remap_test passed!");
+}
+
+impl MemorySet {
+    /// Map a page-aligned user range. Each page is tracked separately so that
+    /// a later unmap can remove any subset of the mapping.
+    pub fn map_user_range(&mut self, start: usize, len: usize, prot: usize) -> bool {
+        if start % PAGE_SIZE != 0 || len == 0 || prot == 0 || prot & !7 != 0 {
+            return false;
+        }
+        let end = match start.checked_add(len).and_then(|v| v.checked_add(PAGE_SIZE - 1)) {
+            Some(v) => v & !(PAGE_SIZE - 1),
+            None => return false,
+        };
+        if start == 0 || end > (1usize << 38) { return false; }
+        for va in (start..end).step_by(PAGE_SIZE) {
+            if self.translate(VirtAddr(va).floor()).map_or(false, |pte| pte.is_valid()) {
+                return false;
+            }
+        }
+        let perm = MapPermission::from_bits((prot as u8) << 1).unwrap() | MapPermission::U;
+        for va in (start..end).step_by(PAGE_SIZE) {
+            let mut area = MapArea::new(VirtAddr(va), VirtAddr(va + PAGE_SIZE), MapType::Framed, perm);
+            area.is_mmap = true;
+            self.push(area, None);
+        }
+        true
+    }
+
+    /// Remove only pages previously created by mmap.
+    pub fn unmap_user_range(&mut self, start: usize, len: usize) -> bool {
+        if start % PAGE_SIZE != 0 || len == 0 { return false; }
+        let end = match start.checked_add(len).and_then(|v| v.checked_add(PAGE_SIZE - 1)) {
+            Some(v) => v & !(PAGE_SIZE - 1),
+            None => return false,
+        };
+        if start == 0 || end > (1usize << 38) { return false; }
+        for va in (start..end).step_by(PAGE_SIZE) {
+            let vpn = VirtAddr(va).floor();
+            if !self.areas.iter().any(|a| a.is_mmap && a.vpn_range.get_start() == vpn) {
+                return false;
+            }
+        }
+        for va in (start..end).step_by(PAGE_SIZE) {
+            let vpn = VirtAddr(va).floor();
+            let index = self.areas.iter().position(|a| a.is_mmap && a.vpn_range.get_start() == vpn).unwrap();
+            let mut area = self.areas.remove(index);
+            area.unmap(&mut self.page_table);
+        }
+        true
+    }
 }

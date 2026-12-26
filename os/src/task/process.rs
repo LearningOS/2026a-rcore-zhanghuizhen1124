@@ -27,6 +27,7 @@ pub struct ProcessControlBlock {
 pub struct ProcessControlBlockInner {
     /// is zombie?
     pub is_zombie: bool,
+    pub deadlock: super::DeadlockState,
     /// memory set(address space)
     pub memory_set: MemorySet,
     /// parent process
@@ -101,6 +102,7 @@ impl ProcessControlBlock {
             inner: unsafe {
                 UPSafeCell::new(ProcessControlBlockInner {
                     is_zombie: false,
+                    deadlock: Default::default(),
                     memory_set,
                     parent: None,
                     children: Vec::new(),
@@ -234,6 +236,7 @@ impl ProcessControlBlock {
             inner: unsafe {
                 UPSafeCell::new(ProcessControlBlockInner {
                     is_zombie: false,
+                    deadlock: Default::default(),
                     memory_set,
                     parent: Some(Arc::downgrade(self)),
                     children: Vec::new(),

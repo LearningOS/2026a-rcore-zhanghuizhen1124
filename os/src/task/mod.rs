@@ -10,6 +10,8 @@
 //! might not be what you expect.
 
 mod context;
+mod deadlock;
+pub use deadlock::DeadlockState;
 mod id;
 mod manager;
 mod process;
@@ -26,7 +28,7 @@ use crate::timer::remove_timer;
 use alloc::{sync::Arc, vec::Vec};
 use lazy_static::*;
 use manager::fetch_task;
-use process::ProcessControlBlock;
+pub use process::ProcessControlBlock;
 use switch::__switch;
 
 pub use context::TaskContext;
@@ -203,4 +205,12 @@ pub fn remove_inactive_task(task: Arc<TaskControlBlock>) {
     remove_task(Arc::clone(&task));
     trace!("kernel: remove_inactive_task .. remove_timer");
     remove_timer(Arc::clone(&task));
+}
+
+
+/// Apply an operation to the current process address space.
+pub fn with_current_memory<R>(f: impl FnOnce(&mut crate::mm::MemorySet) -> R) -> R {
+    let process = current_process();
+    let mut inner = process.inner_exclusive_access();
+    f(&mut inner.memory_set)
 }

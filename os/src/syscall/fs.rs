@@ -123,29 +123,33 @@ pub fn sys_dup(fd: usize) -> isize {
     new_fd as isize
 }
 
-/// YOUR JOB: Implement fstat.
-pub fn sys_fstat(_fd: usize, _st: *mut Stat) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_fstat NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+pub fn sys_fstat(fd: usize, st: *mut Stat) -> isize {
+    let process = current_process();
+    let inner = process.inner_exclusive_access();
+    let stat = match inner.fd_table.get(fd).and_then(|f| f.as_ref()).and_then(|f| f.stat()) {
+        Some(stat) => stat,
+        None => return -1,
+    };
+    let token = inner.memory_set.token();
+    let bytes = unsafe { core::slice::from_raw_parts(&stat as *const Stat as *const u8, core::mem::size_of::<Stat>()) };
+    let mut targets = alloc::vec::Vec::new();
+    for i in 0..bytes.len() {
+        let addr = match (st as usize).checked_add(i) { Some(a) => a, None => return -1 };
+        match crate::mm::user_byte_ptr(token, addr, true) {
+            Some(p) => targets.push(p),
+            None => return -1,
+        }
+    }
+    for (p, b) in targets.into_iter().zip(bytes.iter()) { unsafe { p.write(*b); } }
+    0
 }
-
-/// YOUR JOB: Implement linkat.
-pub fn sys_linkat(_old_name: *const u8, _new_name: *const u8) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_linkat NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+pub fn sys_linkat(old: *const u8, new: *const u8) -> isize {
+    let token = current_user_token();
+    let old = translated_str(token, old);
+    let new = translated_str(token, new);
+    if crate::fs::ROOT_INODE.link(&old, &new) { 0 } else { -1 }
 }
-
-/// YOUR JOB: Implement unlinkat.
-pub fn sys_unlinkat(_name: *const u8) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_unlinkat NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+pub fn sys_unlinkat(name: *const u8) -> isize {
+    let name = translated_str(current_user_token(), name);
+    if crate::fs::ROOT_INODE.unlink(&name) { 0 } else { -1 }
 }

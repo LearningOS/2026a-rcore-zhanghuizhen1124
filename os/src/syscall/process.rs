@@ -146,39 +146,32 @@ pub fn sys_kill(pid: usize, signal: u32) -> isize {
     }
 }
 
-/// get_time syscall
-///
-/// YOUR JOB: get time with second and microsecond
-/// HINT: You might reimplement it with virtual memory management.
-/// HINT: What if [`TimeVal`] is splitted by two pages ?
-pub fn sys_get_time(_ts: *mut TimeVal, _tz: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_get_time NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+/// Write the current time to user memory, including when it crosses a page.
+pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
+    let token = crate::task::current_user_token();
+    let us = crate::timer::get_time_us();
+    let values = [us / 1_000_000, us % 1_000_000];
+    let bytes = unsafe { core::slice::from_raw_parts(values.as_ptr() as *const u8, core::mem::size_of_val(&values)) };
+    let mut targets = alloc::vec::Vec::new();
+    for i in 0..bytes.len() {
+        let addr = match (ts as usize).checked_add(i) { Some(a) => a, None => return -1 };
+        match crate::mm::user_byte_ptr(token, addr, true) {
+            Some(ptr) => targets.push(ptr),
+            None => return -1,
+        }
+    }
+    for (ptr, byte) in targets.into_iter().zip(bytes.iter()) {
+        unsafe { ptr.write(*byte); }
+    }
+    0
 }
 
-/// mmap syscall
-///
-/// YOUR JOB: Implement mmap.
-pub fn sys_mmap(_start: usize, _len: usize, _port: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_mmap NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+pub fn sys_mmap(start: usize, len: usize, prot: usize) -> isize {
+    if crate::task::with_current_memory(|m| m.map_user_range(start, len, prot)) { 0 } else { -1 }
 }
 
-/// munmap syscall
-///
-/// YOUR JOB: Implement munmap.
-pub fn sys_munmap(_start: usize, _len: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_munmap NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+pub fn sys_munmap(start: usize, len: usize) -> isize {
+    if crate::task::with_current_memory(|m| m.unmap_user_range(start, len)) { 0 } else { -1 }
 }
 
 /// change data segment size
@@ -190,24 +183,23 @@ pub fn sys_munmap(_start: usize, _len: usize) -> isize {
 //     -1
 // }
 
-/// spawn syscall
-/// YOUR JOB: Implement spawn.
-/// HINT: fork + exec =/= spawn
-pub fn sys_spawn(_path: *const u8) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_spawn NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+/// Start a new process from an executable file.
+pub fn sys_spawn(path: *const u8) -> isize {
+    let name = translated_str(current_user_token(), path);
+    let data = match crate::fs::open_file(&name, OpenFlags::RDONLY) {
+        Some(file) => file.read_all(), None => return -1,
+    };
+    let parent = current_process();
+    let child = crate::task::ProcessControlBlock::new(&data);
+    let pid = child.getpid();
+    child.inner_exclusive_access().parent = Some(Arc::downgrade(&parent));
+    parent.inner_exclusive_access().children.push(child);
+    pid as isize
 }
-
-/// set priority syscall
-///
-/// YOUR JOB: Set task priority
-pub fn sys_set_priority(_prio: isize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_set_priority NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+/// Set the current thread's priority.
+pub fn sys_set_priority(prio: isize) -> isize {
+    if prio < 2 { return -1; }
+    let task = current_task().unwrap();
+    task.inner_exclusive_access().priority = prio as usize;
+    prio
 }
