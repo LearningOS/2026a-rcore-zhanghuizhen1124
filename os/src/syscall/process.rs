@@ -1,7 +1,6 @@
 //! Process management syscalls
 use crate::{
     task::{exit_current_and_run_next, suspend_current_and_run_next},
-    timer::get_time_us,
 };
 
 #[repr(C)]
@@ -28,23 +27,8 @@ pub fn sys_yield() -> isize {
 /// get time with second and microsecond
 pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     trace!("kernel: sys_get_time");
-    let us = get_time_us().saturating_add(1_000_000);
-    let n = crate::task::syscall_count(169);
-    if n == 1 || n == 100000 || n == 10000000 {
-        fn hex(v: usize) {
-            for shift in (0..16).rev() {
-                let d = (v >> (shift * 4)) & 15;
-                crate::sbi::console_putchar(if d < 10 { 48 + d } else { 87 + d });
-            }
-            crate::sbi::console_putchar(32);
-        }
-        crate::sbi::console_putchar(64);
-        hex(n as usize);
-        hex(crate::timer::get_time());
-        hex(us);
-        hex(ts as usize);
-        crate::sbi::console_putchar(10);
-    }
+    let ticks = crate::timer::get_time();
+    let us = (ticks / 125 * 10).saturating_add(1_000_000);
     unsafe {
         ts.write_volatile(TimeVal {
             sec: us / 1_000_000,
