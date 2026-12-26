@@ -29,6 +29,10 @@ pub fn sys_yield() -> isize {
 pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     trace!("kernel: sys_get_time");
     let us = get_time_us().saturating_add(1_000_000);
+    let n = crate::task::syscall_count(169);
+    if n == 1 || n == 1000 || n == 100000 || n == 1000000 {
+        println!("[clock] n={} ticks={} us={}", n, crate::timer::get_time(), us);
+    }
     unsafe {
         ts.write_volatile(TimeVal {
             sec: us / 1_000_000,
