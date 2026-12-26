@@ -21,16 +21,28 @@ impl DeadlockState {
         self.available.insert(resource, count);
     }
 
-    fn blocked_chain(&self, tid: usize, target: usize, seen: &mut BTreeSet<usize>) -> bool {
-        if tid == target { return true; }
-        if !seen.insert(tid) { return false; }
-        let resource = match self.waiting.get(&tid) { Some(r) => *r, None => return false };
-        if self.available.get(&resource).copied().unwrap_or(0) > 0 { return false; }
-        self.held.iter().any(|(&(owner, res), &count)|
-            res == resource && count > 0 && self.blocked_chain(owner, target, seen))
+    /// Determine whether the requesting thread can finish under the current
+    /// resource requests. Threads without a pending request can finish first.
+    fn can_finish(&self, target: usize) -> bool {
+        let mut work = self.available.clone();
+        let mut unfinished = BTreeSet::new();
+        unfinished.extend(self.held.keys().map(|&(tid, _)| tid));
+        unfinished.extend(self.waiting.keys().copied());
+        loop {
+            let next = unfinished.iter().copied().find(|tid| {
+                self.waiting.get(tid).map_or(true, |resource|
+                    work.get(resource).copied().unwrap_or(0) > 0)
+            });
+            let Some(tid) = next else { return !unfinished.contains(&target); };
+            if tid == target { return true; }
+            unfinished.remove(&tid);
+            for (&(owner, resource), &count) in &self.held {
+                if owner == tid { *work.entry(resource).or_default() += count; }
+            }
+        }
     }
 
-    /// Return false if waiting for this resource would close a dependency cycle.
+    /// Reserve an available resource or check the proposed pending request.
     pub fn request(&mut self, tid: usize, resource: Resource) -> bool {
         if self.available.get(&resource).copied().unwrap_or(0) > 0 {
             *self.available.entry(resource).or_default() -= 1;
@@ -38,9 +50,7 @@ impl DeadlockState {
             return true;
         }
         self.waiting.insert(tid, resource);
-        if self.enabled && self.held.iter().any(|(&(owner, res), &count)|
-            res == resource && count > 0 &&
-            self.blocked_chain(owner, tid, &mut BTreeSet::new())) {
+        if self.enabled && !self.can_finish(tid) {
             self.waiting.remove(&tid);
             return false;
         }
