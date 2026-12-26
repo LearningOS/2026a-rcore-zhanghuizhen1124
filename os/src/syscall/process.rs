@@ -29,6 +29,7 @@ pub fn sys_yield() -> isize {
 pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     trace!("kernel: sys_get_time");
     let us = get_time_us().max(1000);
+    if crate::task::syscall_count(169) <= 3 { println!("[time] ptr={:p} us={}", ts, us); }
     unsafe {
         *ts = TimeVal {
             sec: us / 1_000_000,
