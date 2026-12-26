@@ -21,32 +21,13 @@ struct UserStack {
     data: [u8; USER_STACK_SIZE],
 }
 
-static KERNEL_STACK: [KernelStack; MAX_APP_NUM] = [KernelStack {
+static mut KERNEL_STACK: [KernelStack; MAX_APP_NUM] = [KernelStack {
     data: [0; KERNEL_STACK_SIZE],
 }; MAX_APP_NUM];
 
-static USER_STACK: [UserStack; MAX_APP_NUM] = [UserStack {
+static mut USER_STACK: [UserStack; MAX_APP_NUM] = [UserStack {
     data: [0; USER_STACK_SIZE],
 }; MAX_APP_NUM];
-
-impl KernelStack {
-    fn get_sp(&self) -> usize {
-        self.data.as_ptr() as usize + KERNEL_STACK_SIZE
-    }
-    pub fn push_context(&self, trap_cx: TrapContext) -> usize {
-        let trap_cx_ptr = (self.get_sp() - core::mem::size_of::<TrapContext>()) as *mut TrapContext;
-        unsafe {
-            *trap_cx_ptr = trap_cx;
-        }
-        trap_cx_ptr as usize
-    }
-}
-
-impl UserStack {
-    fn get_sp(&self) -> usize {
-        self.data.as_ptr() as usize + USER_STACK_SIZE
-    }
-}
 
 /// Get base address of app i.
 fn get_base_i(app_id: usize) -> usize {
@@ -96,8 +77,15 @@ pub fn load_apps() {
 
 /// get app info with entry and sp and save `TrapContext` in kernel stack
 pub fn init_app_cx(app_id: usize) -> usize {
-    KERNEL_STACK[app_id].push_context(TrapContext::app_init_context(
-        get_base_i(app_id),
-        USER_STACK[app_id].get_sp(),
-    ))
+    // Stack storage is mutable and accessed through raw pointers because user
+    // code and trap assembly also write to it.
+    unsafe {
+        let kernel_top = core::ptr::addr_of_mut!(KERNEL_STACK)
+            .cast::<KernelStack>().add(app_id) as usize + KERNEL_STACK_SIZE;
+        let user_top = core::ptr::addr_of_mut!(USER_STACK)
+            .cast::<UserStack>().add(app_id) as usize + USER_STACK_SIZE;
+        let context = (kernel_top - core::mem::size_of::<TrapContext>()) as *mut TrapContext;
+        context.write(TrapContext::app_init_context(get_base_i(app_id), user_top));
+        context as usize
+    }
 }
