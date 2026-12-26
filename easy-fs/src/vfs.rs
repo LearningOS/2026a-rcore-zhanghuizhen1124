@@ -150,7 +150,7 @@ impl Inode {
                     disk_inode.read_at(i * DIRENT_SZ, dirent.as_bytes_mut(), &self.block_device,),
                     DIRENT_SZ,
                 );
-                v.push(String::from(dirent.name()));
+                if !dirent.name().is_empty() { v.push(String::from(dirent.name())); }
             }
             v
         })
@@ -182,5 +182,67 @@ impl Inode {
             }
         });
         block_cache_sync_all();
+    }
+}
+
+impl Inode {
+    /// Create an additional directory entry referring to the same inode.
+    pub fn link(&self, old: &str, new: &str) -> bool {
+        if old.is_empty() || new.is_empty() || new.len() >= 28 || new.contains('/') { return false; }
+        let mut fs = self.fs.lock();
+        let id = match self.read_disk_inode(|root| {
+            if self.find_inode_id(new, root).is_some() { None } else { self.find_inode_id(old, root) }
+        }) { Some(id) => id, None => return false };
+        self.modify_disk_inode(|root| {
+            let count = root.size as usize / DIRENT_SZ;
+            let mut slot = count;
+            for i in 0..count {
+                let mut entry = DirEntry::empty();
+                root.read_at(i * DIRENT_SZ, entry.as_bytes_mut(), &self.block_device);
+                if entry.name().is_empty() { slot = i; break; }
+            }
+            if slot == count { self.increase_size(((count + 1) * DIRENT_SZ) as u32, root, &mut fs); }
+            root.write_at(slot * DIRENT_SZ, DirEntry::new(new, id).as_bytes(), &self.block_device);
+        });
+        block_cache_sync_all();
+        true
+    }
+
+    /// Remove a directory entry. Existing open inodes remain usable.
+    pub fn unlink(&self, name: &str) -> bool {
+        if name.is_empty() { return false; }
+        let _fs = self.fs.lock();
+        let removed = self.modify_disk_inode(|root| {
+            let count = root.size as usize / DIRENT_SZ;
+            for i in 0..count {
+                let mut entry = DirEntry::empty();
+                root.read_at(i * DIRENT_SZ, entry.as_bytes_mut(), &self.block_device);
+                if entry.name() == name {
+                    root.write_at(i * DIRENT_SZ, DirEntry::empty().as_bytes(), &self.block_device);
+                    return true;
+                }
+            }
+            false
+        });
+        block_cache_sync_all();
+        removed
+    }
+
+    /// Return the inode number and the number of directory links.
+    pub fn stat_links(&self) -> (u32, u32) {
+        let fs = self.fs.lock();
+        let id = fs.inode_id(self.block_id as u32, self.block_offset);
+        let (block, offset) = fs.get_disk_inode_pos(0);
+        let root = Self::new(block, offset, self.fs.clone(), self.block_device.clone());
+        let links = root.read_disk_inode(|disk| {
+            let mut count = 0;
+            for i in 0..disk.size as usize / DIRENT_SZ {
+                let mut entry = DirEntry::empty();
+                disk.read_at(i * DIRENT_SZ, entry.as_bytes_mut(), &self.block_device);
+                if !entry.name().is_empty() && entry.inode_id() == id { count += 1; }
+            }
+            count
+        });
+        (id, links)
     }
 }
