@@ -307,6 +307,7 @@ pub struct MapArea {
     data_frames: BTreeMap<VirtPageNum, FrameTracker>,
     map_type: MapType,
     map_perm: MapPermission,
+    is_mmap: bool,
 }
 
 impl MapArea {
@@ -323,6 +324,7 @@ impl MapArea {
             data_frames: BTreeMap::new(),
             map_type,
             map_perm,
+            is_mmap: false,
         }
     }
     pub fn from_another(another: &Self) -> Self {
@@ -331,6 +333,7 @@ impl MapArea {
             data_frames: BTreeMap::new(),
             map_type: another.map_type,
             map_perm: another.map_perm,
+            is_mmap: another.is_mmap,
         }
     }
     pub fn map_one(&mut self, page_table: &mut PageTable, vpn: VirtPageNum) {
@@ -446,4 +449,54 @@ pub fn remap_test() {
         .unwrap()
         .executable(),);
     println!("remap_test passed!");
+}
+
+impl MemorySet {
+    /// Map a page-aligned user range. Each page is tracked separately so that
+    /// a later unmap can remove any subset of the mapping.
+    pub fn map_user_range(&mut self, start: usize, len: usize, prot: usize) -> bool {
+        if start % PAGE_SIZE != 0 || len == 0 || prot == 0 || prot & !7 != 0 {
+            return false;
+        }
+        let end = match start.checked_add(len).and_then(|v| v.checked_add(PAGE_SIZE - 1)) {
+            Some(v) => v & !(PAGE_SIZE - 1),
+            None => return false,
+        };
+        if start == 0 || end > (1usize << 38) { return false; }
+        for va in (start..end).step_by(PAGE_SIZE) {
+            if self.translate(VirtAddr(va).floor()).map_or(false, |pte| pte.is_valid()) {
+                return false;
+            }
+        }
+        let perm = MapPermission::from_bits((prot as u8) << 1).unwrap() | MapPermission::U;
+        for va in (start..end).step_by(PAGE_SIZE) {
+            let mut area = MapArea::new(VirtAddr(va), VirtAddr(va + PAGE_SIZE), MapType::Framed, perm);
+            area.is_mmap = true;
+            self.push(area, None);
+        }
+        true
+    }
+
+    /// Remove only pages previously created by mmap.
+    pub fn unmap_user_range(&mut self, start: usize, len: usize) -> bool {
+        if start % PAGE_SIZE != 0 || len == 0 { return false; }
+        let end = match start.checked_add(len).and_then(|v| v.checked_add(PAGE_SIZE - 1)) {
+            Some(v) => v & !(PAGE_SIZE - 1),
+            None => return false,
+        };
+        if start == 0 || end > (1usize << 38) { return false; }
+        for va in (start..end).step_by(PAGE_SIZE) {
+            let vpn = VirtAddr(va).floor();
+            if !self.areas.iter().any(|a| a.is_mmap && a.vpn_range.get_start() == vpn) {
+                return false;
+            }
+        }
+        for va in (start..end).step_by(PAGE_SIZE) {
+            let vpn = VirtAddr(va).floor();
+            let index = self.areas.iter().position(|a| a.is_mmap && a.vpn_range.get_start() == vpn).unwrap();
+            let mut area = self.areas.remove(index);
+            area.unmap(&mut self.page_table);
+        }
+        true
+    }
 }

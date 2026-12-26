@@ -115,3 +115,10 @@ lazy_static! {
 pub fn add_initproc() {
     add_task(INITPROC.clone());
 }
+
+/// Apply an operation to the current process address space.
+pub fn with_current_memory<R>(f: impl FnOnce(&mut crate::mm::MemorySet) -> R) -> R {
+    let process = current_process();
+    let mut inner = process.inner_exclusive_access();
+    f(&mut inner.memory_set)
+}

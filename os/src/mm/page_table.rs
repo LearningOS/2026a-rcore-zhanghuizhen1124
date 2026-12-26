@@ -213,3 +213,16 @@ pub fn translated_refmut<T>(token: usize, ptr: *mut T) -> &'static mut T {
         .unwrap()
         .get_mut()
 }
+
+/// Translate a user byte only when the page grants the requested access.
+pub fn user_byte_ptr(token: usize, addr: usize, write: bool) -> Option<*mut u8> {
+    if addr >= (1usize << 38) { return None; }
+    let va = VirtAddr::from(addr);
+    let pte = PageTable::from_token(token).translate(va.floor())?;
+    let flags = pte.flags();
+    if !pte.is_valid() || !flags.contains(PTEFlags::U) ||
+        (write && !flags.contains(PTEFlags::W)) || (!write && !flags.contains(PTEFlags::R)) {
+        return None;
+    }
+    Some(unsafe { pte.ppn().get_bytes_array().as_mut_ptr().add(addr % 4096) })
+}
