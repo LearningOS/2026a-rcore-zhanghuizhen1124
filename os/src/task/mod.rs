@@ -202,3 +202,20 @@ pub fn current_trap_cx() -> &'static mut TrapContext {
 pub fn change_program_brk(size: i32) -> Option<usize> {
     TASK_MANAGER.change_current_program_brk(size)
 }
+
+/// Apply an operation to the current address space.
+pub fn with_current_memory<R>(f: impl FnOnce(&mut crate::mm::MemorySet) -> R) -> R {
+    let mut inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+    f(&mut inner.tasks[current].memory_set)
+}
+
+pub fn record_syscall(id: usize) {
+    let mut inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+    if let Some(n) = inner.tasks[current].syscall_times.get_mut(id) { *n += 1; }
+}
+pub fn syscall_count(id: usize) -> isize {
+    let inner = TASK_MANAGER.inner.exclusive_access();
+    inner.tasks[inner.current_task].syscall_times.get(id).map_or(-1, |n| *n as isize)
+}
