@@ -80,10 +80,10 @@ pub fn init_app_cx(app_id: usize) -> usize {
     // Stack storage is mutable and accessed through raw pointers because user
     // code and trap assembly also write to it.
     unsafe {
-        let kernel_top = core::ptr::addr_of_mut!(KERNEL_STACK)
-            .cast::<KernelStack>().add(app_id) as usize + KERNEL_STACK_SIZE;
-        let user_top = core::ptr::addr_of_mut!(USER_STACK)
-            .cast::<UserStack>().add(app_id) as usize + USER_STACK_SIZE;
+        let kernel_stack = core::ptr::addr_of_mut!(KERNEL_STACK).cast::<KernelStack>().add(app_id);
+        let kernel_top = core::ptr::addr_of_mut!((*kernel_stack).data).cast::<u8>() as usize + KERNEL_STACK_SIZE;
+        let user_stack = core::ptr::addr_of_mut!(USER_STACK).cast::<UserStack>().add(app_id);
+        let user_top = core::ptr::addr_of_mut!((*user_stack).data).cast::<u8>() as usize + USER_STACK_SIZE;
         let context = (kernel_top - core::mem::size_of::<TrapContext>()) as *mut TrapContext;
         context.write(TrapContext::app_init_context(get_base_i(app_id), user_top));
         context as usize
