@@ -18,6 +18,7 @@ fn sbi_call(which: usize, arg0: usize, arg1: usize, arg2: usize) -> usize {
             in("x12") arg2,
             in("x16") 0,
             in("x17") which,
+            clobber_abi("C"),
         );
     }
     ret
