@@ -39,7 +39,7 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
             crate::sbi::console_putchar(32);
         }
         crate::sbi::console_putchar(64);
-        hex(n);
+        hex(n as usize);
         hex(crate::timer::get_time());
         hex(us);
         hex(ts as usize);
